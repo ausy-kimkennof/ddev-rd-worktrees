@@ -28,6 +28,26 @@ Before the build it checks the copy, because a restore can stop partway and stil
 copy with no tables looks incomplete: the add-on warns, skips the build and exits 0, so the site
 stays up. Run `ddev worktree-refresh` to copy again.
 
+### A slow restore
+
+DDEV stops waiting for the containers after `default_container_timeout`. That setting is 120
+seconds by default. A snapshot of several hundred megabytes takes longer to restore on a busy
+machine. `ddev start` then gives up while the restore still runs.
+
+The add-on asks Docker for the database container's health. When that container still runs, the
+add-on waits up to 600 seconds for it. Then it starts the project once more, without
+`--seed-snapshot` and without `--reset-database`. The build and the post-copy command run as usual.
+
+The add-on waits only on a start that seeds a snapshot. DDEV reports a restoring database as
+unhealthy, so a database that is broken for another reason looks the same. Every other failure
+stays fast.
+
+The wait holds the start lock. Another worktree that starts at the same time queues behind it.
+
+When the wait runs out, the command fails and names `ddev worktree-refresh`. Use that command, not
+`ddev worktree-provision --force`. A rerun of provision copies no database while the worktree
+already has one, so it skips the build and the post-copy command.
+
 ## Seed snapshots
 
 `--db=primary` writes `rd-worktree-seed-<timestamp>-<type>_<version>` into the **main checkout's**

@@ -53,7 +53,7 @@ fi
 name=$(rdw::yaml_scalar ".ddev/$RDW_CONFIG_NAME" name)
 status=$(rdw::status "$name" "$(rdw::running_containers)")
 urls=$(rdw::urls "$RDW_ROOT" "$name")
-url="https://$name.$(rdw::tld "$RDW_ROOT")"
+url="https://$(rdw::lower "$name").$(rdw::tld "$RDW_ROOT")"
 # Without a database volume there's no database, whatever startup's record says,
 # as after ddev delete.
 db_source=none db_file='' created='' created_utc=''

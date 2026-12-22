@@ -55,7 +55,17 @@ if [[ "$force" == false ]]; then
     if [[ -n "$existing" && "$(rdw::status "$existing" "$(rdw::running_containers)")" == running ]]; then
       echo "Already provisioned and running as DDEV project $existing. Nothing to do."
       rdw::urls "$RDW_ROOT" "$existing" | sed 's/^/  /'
-      echo 'Provision it again with: ddev worktree-provision --force'
+      # A worktree the replaced project-local commands provisioned still runs
+      # on their config.local.yaml. This path writes no config of its own, so
+      # it must not delete that file. The worktree would then keep no name, and
+      # DDEV would give the directory the primary project's name. Only the full
+      # provision path replaces the file, so name --force here.
+      if [[ "$(rdw::generated_config "$RDW_ROOT")" == */config.local.yaml ]]; then
+        echo 'It still runs on the generated .ddev/config.local.yaml of the old worktree commands.'
+        echo 'To migrate it to this add-on, run: ddev worktree-provision --force'
+      else
+        echo 'Provision it again with: ddev worktree-provision --force'
+      fi
       exit 0
     fi
   fi

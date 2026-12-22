@@ -71,7 +71,7 @@ if [[ -z "$name" ]]; then
   echo 'This worktree has no DDEV environment from worktree-provision. Nothing to delete.'
   exit 0
 fi
-if [[ "$name" == "$primary" ]]; then
+if [[ "$(rdw::lower "$name")" == "$(rdw::lower "$primary")" ]]; then
   rdw::die "Refusing to delete the primary DDEV project $primary."
 fi
 

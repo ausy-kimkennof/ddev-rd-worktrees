@@ -22,6 +22,11 @@ unset.
 
 DDEV also passes these variables into the web container. Nothing there reads them.
 
+A `web_environment` value must contain **no double quote**. DDEV wraps each entry in double quotes
+when it writes `.ddev-docker-compose-base.yaml`. DDEV does not escape a double quote inside the
+value. `ddev start` then fails with `yaml: line N: did not find expected key`. Use single quotes in
+a command value instead.
+
 ## The settings
 
 | Variable | Default | Purpose |
@@ -32,8 +37,8 @@ DDEV also passes these variables into the web container. Nothing there reads the
 | `WORKTREE_COPY_FILES` | `.ddev/config.local.yaml <docroot>/sites/default/settings.local.php` | Space-separated gitignored **files**, relative to the project root, copied when missing. |
 | `WORKTREE_COPY_TREES` | empty | Space-separated gitignored **directories**, cloned from the source checkout. |
 | `WORKTREE_DB` | `primary` | Default for `--db`. |
-| `WORKTREE_BUILD_COMMAND` | Drupal 8+: `ddev drush deploy -y`; Drupal 7: `ddev drush updb -y`; else `none` | Runs after a database copy. `none` skips it. |
-| `WORKTREE_POST_COPY_COMMAND` | `none` | Runs after the build command. |
+| `WORKTREE_BUILD_COMMAND` | Drupal 8+: `ddev drush deploy -y`; Drupal 7: `ddev drush updb -y`; else `none` | Runs on the host after a database copy. `none` skips it. |
+| `WORKTREE_POST_COPY_COMMAND` | `none` | Runs on the host after the build command. |
 | `WORKTREE_BUILD_FAILURE` | `fail` | `fail` exits 1. `warn` exits 0, so an agent tool carries on in the running site. |
 | `WORKTREE_MOUNT_GIT` | `ro` | `ro`, `rw` or `false`. |
 | `WORKTREE_EXTRA_VOLUMES` | empty | Extra docker volume names to delete on archive. |
@@ -47,7 +52,10 @@ The default base host is the main project's DDEV name, which is right when a pro
 in `config.yaml` and names its hosts after it.
 
 A project that sets **no** `name:` gets its project name from the directory, which is usually not
-what its hosts hang off. Without this setting, `alacarte.mysite` would become
+what its hosts hang off. DDEV keeps the directory's case there, and DDEV turns each underscore into
+a hyphen. The directory `HASSELT_2019_D11` therefore gives the project `HASSELT-2019-D11`. The
+commands use that exact name to reach the project. They write every hostname in lower case, as DDEV
+does. Without this setting, `alacarte.mysite` would become
 `alacarte.mysite.<worktree>` instead of `alacarte.<worktree>`, and every subsite hostname would be
 wrong. Set it to the shared label:
 
@@ -123,6 +131,10 @@ web_environment:
     - WORKTREE_POST_COPY_COMMAND=ddev drush -l mysite subsite-replace-domain ${DDEV_SITENAME}.${DDEV_TLD} -y
     - WORKTREE_BUILD_FAILURE=warn
 ```
+
+`WORKTREE_BUILD_COMMAND` and `WORKTREE_POST_COPY_COMMAND` run on the host, and the host shell
+expands `${DDEV_SITENAME}` and `${DDEV_TLD}`. The commands set both to this worktree's own project
+name and TLD, so the rewrite writes `mysite.<worktree name>.ddev.site`.
 
 `WORKTREE_BUILD_FAILURE=warn` is worth setting wherever an agent tool runs the setup hook: the site
 still comes up, and the output names the command to run again.

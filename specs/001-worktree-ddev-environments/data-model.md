@@ -15,7 +15,7 @@ The repository's original working tree. It owns the shared Git directory.
 | Field | Source |
 | --- | --- |
 | Path | `dirname` of `git rev-parse --git-common-dir`, resolved to an absolute path |
-| Primary project name | `name:` in its `.ddev/config.yaml`, else the slug of its directory name |
+| Primary project name | `name:` in its `.ddev/config.yaml`, else its directory name with each underscore turned into a hyphen, as DDEV derives it. Never slugged: DDEV keeps the case, and the commands must reach the project under the name DDEV knows. |
 | Database snapshots | `<path>/.ddev/db_snapshots` |
 
 **Validation**: `git rev-parse --git-common-dir` must resolve, and the resulting directory must
@@ -106,8 +106,9 @@ and 2 exist so that every command after the first reads the recorded name.
 
 1. Non-empty. An empty result is a hard failure with the directory name in the message.
 2. Every hostname the name renders has labels of 63 characters or fewer.
-3. The name must not equal the primary project name. Fire fails this explicitly
-   (`lib.sh` lines 1471 to 1473) and the port keeps it.
+3. The name must not equal the primary project name, case ignored. Docker Compose and DNS ignore
+   case, so `hasselt-2019-d11` and `HASSELT-2019-D11` share one Compose project and one hostname.
+   Fire fails this explicitly (`lib.sh` lines 1471 to 1473) and the port keeps it.
 4. No docker volume of the derived name may already exist, unless this worktree is already
    provisioned (FR-012).
 
