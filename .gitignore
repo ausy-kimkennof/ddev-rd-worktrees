@@ -1,0 +1,15 @@
+# macOS and editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.idea/
+.vscode/
+
+# Bats run artefacts
+tests/tmp/
+*.bats.log
+
+# Local agent state, never shared
+.claude/settings.local.json
+.claude/.headroom_wrap_settings.lock
