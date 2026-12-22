@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Delete DDEV projects whose worktree checkout is gone, such as after an agent tool deletes a worktree
+## Usage: worktree-prune [--yes]
+## Example: ddev worktree-prune\nddev worktree-prune --yes
+## Flags: [{"Name":"yes","Shorthand":"y","Usage":"Delete what the dry run lists"}]
+
+set -euo pipefail
+
+# shellcheck source=rd-worktrees/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../rd-worktrees/lib.sh"
+
+yes=false
+case ${1:-} in
+  '') ;;
+  -y | --yes) yes=true ;;
+  -h | --help)
+    echo 'Usage: ddev worktree-prune [--yes]'
+    echo "Lists DDEV projects that worktree-provision created for this repository whose"
+    echo 'checkout no longer exists. With --yes, deletes them, their databases and volumes.'
+    exit 0
+    ;;
+  *) rdw::die 'Usage: ddev worktree-prune [--yes]' ;;
+esac
+[[ $# -le 1 ]] || rdw::die 'Usage: ddev worktree-prune [--yes]'
+
+rdw::context "$PWD"
+registry=$(rdw::registry_file)
+
+# Names of environments that still have a checkout.
+live=$(rdw::live_names)
+
+# Startup's notice counts the same entries.
+orphans=
+stale=
+while IFS=$'\t' read -r name path; do
+  if rdw::has_environment "$name"; then
+    orphans="$orphans$name"$'\t'"$path"$'\n'
+  else
+    stale="$stale$name"$'\n'
+  fi
+done < <(rdw::gone_entries)
+
+# Projects from the project-local commands this add-on replaced have no registry
+# entry, and neither do volumes that earlier versions of prune left behind. Their
+# names can't prove which clone created them, so only list them. A worktree on
+# a branch without WORKTREE_NAME_PREFIX takes its source checkout's prefix, or
+# took the default before startup asked the main checkout, so look for this
+# checkout's prefix, the main checkout's and the default.
+primary=$(rdw::primary_name)
+prefixes=$(
+  {
+    for root in "$RDW_ROOT" ${RDW_PRIMARY_ROOT:+"$RDW_PRIMARY_ROOT"}; do
+      rdw::slug "$(rdw::setting "$root" WORKTREE_NAME_PREFIX "$primary")" 12
+      echo
+    done
+    rdw::slug "$primary" 12
+    echo
+  } | sort -u | paste -sd '|' -
+)
+unregistered=
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  if printf '%s' "$live" | grep -qxF "$name" || printf '%s' "$orphans" | cut -f1 | grep -qxF "$name"; then
+    continue
+  fi
+  if [[ -f "$registry" ]] && cut -f1 "$registry" | grep -qxF "$name"; then
+    continue
+  fi
+  unregistered="$unregistered$name"$'\n'
+done < <(
+  {
+    docker volume ls -q 2>/dev/null | sed -n -E "s/^(($prefixes)-[a-z0-9-]+-[0-9]+)-(mariadb|mysql|postgres)\$/\1/p"
+    docker volume ls --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null |
+      sed -n -E "s/^ddev-(($prefixes)-[a-z0-9-]+-[0-9]+)\$/\1/p"
+  } | sort -u
+)
+
+if [[ -n "$stale" ]]; then
+  while IFS= read -r name; do
+    [[ -n "$name" ]] && rdw::registry_remove "$name"
+  done <<<"$stale"
+fi
+
+if [[ -z "$orphans" ]]; then
+  echo 'No DDEV projects to prune.'
+else
+  echo 'DDEV projects whose worktree checkout is gone:'
+  printf '%s' "$orphans" | awk -F '\t' '{ printf "  %s  (was %s)\n", $1, $2 }'
+fi
+if [[ -n "$unregistered" ]]; then
+  printf '\nThese look like worktree projects from before this add-on, or volumes an earlier prune\nleft behind, but may belong to another clone. Check with ddev list. Delete any you no longer\nneed with ddev delete -Oy <name>, then docker volume rm any of its volumes that remain:\n'
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    printf '  %s\n' "$name"
+    rdw::project_volumes "$name" | sed 's/^/    /'
+  done <<<"$unregistered"
+fi
+[[ -n "$orphans" ]] || exit 0
+
+if [[ "$yes" == false ]]; then
+  printf '\nDry run. Rerun with --yes to delete these projects, their databases and volumes.\n'
+  exit 0
+fi
+while IFS=$'\t' read -r name path; do
+  [[ -n "$name" ]] || continue
+  rdw::delete_project "$name"
+  rdw::registry_remove "$name"
+done <<<"$orphans"
+git -C "$RDW_ROOT" worktree prune
+echo 'Pruned.'

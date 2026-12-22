@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Create a sibling Git worktree for a new or existing branch or a pull request, then give it its own DDEV project and database
+## Usage: worktree-new <branch> [start-point] | --pr=<number> [--base] [branch] [--fetch] [--db=primary|latest|fresh|<snapshot or dump>] [--no-build]
+## Example: ddev worktree-new ABC-123-short-description\nddev worktree-new ABC-123-short-description origin/main --db=fresh\nddev worktree-new --fetch ABC-456-pushed-by-a-teammate\nddev worktree-new --pr=123 --base
+## Flags: [{"Name":"pr","Type":"string","Usage":"Check out this pull request from origin, as a branch named after its head branch when gh can look it up, else as pr-<number>"},{"Name":"base","Usage":"With --pr, also create a worktree on the pull request's base branch, for before-and-after comparisons"},{"Name":"fetch","Usage":"Run git fetch origin before resolving branches and start points"},{"Name":"db","Type":"string","Usage":"Database for the new worktree: primary (snapshot the main checkout), latest (the last copy a worktree took), fresh (empty), or a snapshot or SQL dump file. Default: WORKTREE_DB, else primary"},{"Name":"no-build","Usage":"Don't run WORKTREE_BUILD_COMMAND after copying the database"}]
+
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=rd-worktrees/lib.sh
+source "$here/../../rd-worktrees/lib.sh"
+
+usage='Usage: ddev worktree-new <branch> [start-point] [options]
+       ddev worktree-new --pr=<number> [--base] [branch] [options]
+Options: --fetch --db=primary|latest|fresh|<snapshot or dump> --no-build'
+branch=
+start_point=
+pr=
+with_base=false
+fetch=false
+db=
+build=true
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -h | --help)
+      echo "$usage"
+      echo
+      echo 'Creates a worktree in a directory beside the main checkout, then runs'
+      echo 'worktree-provision there. A new branch starts from start-point, else'
+      echo "WORKTREE_BASE_REF, else the remote's default branch. An existing local branch"
+      echo 'is checked out as it is. A branch that only origin has gets a local branch that'
+      echo 'tracks it.'
+      echo
+      echo '--pr checks out a pull request from origin, as a branch named after its head'
+      echo 'branch when gh can look it up, else as pr-<number>. Pass a branch to choose the'
+      echo "name. --base also creates a worktree on the pull request's base branch."
+      echo
+      echo 'Branches and start points are used as they stand locally. --fetch runs'
+      echo "git fetch origin first; a new branch then starts from origin's copy of"
+      echo 'WORKTREE_BASE_REF or the default branch.'
+      exit 0
+      ;;
+    --pr=*) pr=${1#--pr=} ;;
+    --pr)
+      [[ $# -ge 2 ]] || rdw::die "$usage"
+      pr=$2
+      shift
+      ;;
+    --base) with_base=true ;;
+    --fetch) fetch=true ;;
+    --db=*) db=${1#--db=} ;;
+    --db)
+      [[ $# -ge 2 ]] || rdw::die "$usage"
+      db=$2
+      shift
+      ;;
+    --no-build) build=false ;;
+    -*) rdw::die "$usage" ;;
+    *)
+      if [[ -z "$branch" ]]; then
+        branch=$1
+      elif [[ -z "$start_point" ]]; then
+        start_point=$1
+      else
+        rdw::die "$usage"
+      fi
+      ;;
+  esac
+  shift
+done
+if [[ -n "$pr" ]]; then
+  pr=${pr#\#}
+  [[ "$pr" =~ ^[1-9][0-9]*$ ]] || rdw::die "--pr takes a pull request number; got $pr."
+  [[ -z "$start_point" ]] || rdw::die "$usage"
+else
+  [[ "$with_base" == false ]] || rdw::die '--base works only with --pr.'
+  [[ -n "$branch" ]] || rdw::die "$usage"
+fi
+
+# Startup runs in the new worktree, so resolve a file path from here first.
+db=$(rdw::db_arg "$db")
+
+# The calling checkout, main checkout or not, is the source of copied local
+# files and of any setting a branch's own config lacks, here and in startup.
+rdw::context "$PWD"
+export WORKTREE_SOURCE_ROOT=$RDW_ROOT
+[[ -n "$RDW_PRIMARY_ROOT" ]] || rdw::die 'worktree-new needs a main checkout; bare repositories are not supported.'
+
+if [[ "$fetch" == true ]]; then
+  git -C "$RDW_ROOT" fetch origin || rdw::die "Couldn't fetch origin."
+fi
+
+# Resolve the branch. A new branch starts at commit; one with an upstream on
+# origin tracks upstream_ref there.
+commit=
+upstream_ref=
+base_commit=
+summary=
+notes=
+if [[ -n "$pr" ]]; then
+  # Name the branch after the pull request's head branch. A fork's branch can
+  # share a name with one of origin's, such as main, so add the fork's owner.
+  name=
+  if rdw::pr_info "$pr"; then
+    if [[ "$RDW_PR_FORK" != true ]]; then
+      name=$RDW_PR_HEAD
+    elif [[ -n "$RDW_PR_OWNER" ]]; then
+      name=$RDW_PR_OWNER/$RDW_PR_HEAD
+    fi
+  else
+    [[ "$with_base" == false ]] || rdw::die "--base needs gh to look up pull request $pr's base branch."
+    if command -v gh >/dev/null 2>&1; then
+      rdw::warn "Couldn't look up pull request $pr with gh, so naming its branch pr-$pr."
+    else
+      echo "Naming the branch pr-$pr. Install gh to name it after the pull request's branch."
+    fi
+  fi
+  branch=${branch:-${name:-pr-$pr}}
+
+  # A pull request from this repository is origin's branch, which updates as
+  # soon as it's pushed. Fetch any other through GitHub's pull request ref.
+  if [[ -n "$RDW_PR_HEAD" && "$RDW_PR_FORK" != true ]]; then
+    upstream_ref=refs/heads/$RDW_PR_HEAD
+    head_ref=refs/remotes/origin/$RDW_PR_HEAD
+  else
+    upstream_ref=refs/pull/$pr/head
+    head_ref=refs/rd-worktrees/pull-$pr-$$
+  fi
+  refspecs=("+$upstream_ref:$head_ref")
+  if [[ "$with_base" == true ]]; then
+    refspecs+=("+refs/heads/$RDW_PR_BASE:refs/remotes/origin/$RDW_PR_BASE")
+  fi
+  git -C "$RDW_ROOT" fetch --no-tags origin "${refspecs[@]}" || rdw::die "Couldn't fetch pull request $pr from origin."
+  commit=$(git -C "$RDW_ROOT" rev-parse --verify "$head_ref^{commit}")
+  if [[ "$head_ref" == refs/rd-worktrees/* ]]; then
+    git -C "$RDW_ROOT" update-ref -d "$head_ref"
+  fi
+  if [[ "$with_base" == true ]]; then
+    base_commit=$(git -C "$RDW_ROOT" rev-parse --verify "refs/remotes/origin/$RDW_PR_BASE^{commit}")
+  fi
+  summary="Checked out pull request #$pr as branch $branch in:"
+elif [[ "$branch" == origin/* ]] &&
+  ! git -C "$RDW_ROOT" show-ref --verify --quiet "refs/heads/$branch" &&
+  git -C "$RDW_ROOT" show-ref --verify --quiet "refs/remotes/$branch"; then
+  # origin/<branch> names origin's branch, not a new local branch called that.
+  branch=${branch#origin/}
+fi
+
+git -C "$RDW_ROOT" check-ref-format --branch "$branch" >/dev/null || rdw::die "$branch is not a valid branch name."
+exists=false
+if git -C "$RDW_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+  exists=true
+  where=$(rdw::checked_out_at "$branch")
+  if [[ -n "$where" && -d "$where" ]]; then
+    rdw::die "Branch $branch is already checked out in $where."
+  elif [[ -n "$where" ]]; then
+    rdw::die "Branch $branch is checked out in $where, which no longer exists. Run git worktree prune, then try again."
+  fi
+fi
+
+slug=$(rdw::slug "$branch" 80)
+# Where the new checkout goes. WORKTREE_DIR names the parent directory; the
+# default keeps the worktree beside the main checkout, as "<project>-<slug>".
+# A team that keeps every worktree under one directory sets WORKTREE_DIR.
+worktree_dir=$(rdw::setting "$RDW_ROOT" WORKTREE_DIR "")
+if [[ -n "$worktree_dir" ]]; then
+  # Expand a leading ~ so the setting can be written as ~/Worktrees/project.
+  case $worktree_dir in
+    '~') worktree_dir=$HOME ;;
+    '~/'*) worktree_dir="$HOME/${worktree_dir#'~/'}" ;;
+  esac
+  mkdir -p "$worktree_dir"
+  worktree_dir=$(cd "$worktree_dir" && pwd -P)
+  target="$worktree_dir/${slug:-worktree}"
+else
+  target="$(dirname "$RDW_PRIMARY_ROOT")/$(basename "$RDW_PRIMARY_ROOT")-${slug:-worktree}"
+fi
+base_target=
+if [[ -n "$base_commit" ]]; then
+  base_target=$target-base
+fi
+for dir in "$target" ${base_target:+"$base_target"}; do
+  if [[ -e "$dir" || -L "$dir" ]]; then
+    rdw::die "Destination already exists: $dir. Remove it, or choose a different branch name."
+  fi
+done
+
+if [[ -n "$pr" ]]; then
+  if [[ "$exists" == true ]]; then
+    tip=$(git -C "$RDW_ROOT" rev-parse "refs/heads/$branch")
+    if [[ "$tip" == "$commit" ]]; then
+      :
+    elif git -C "$RDW_ROOT" merge-base --is-ancestor "$tip" "$commit" &&
+      [[ "$(git -C "$RDW_ROOT" config "branch.$branch.remote" || true)" == origin &&
+      "$(git -C "$RDW_ROOT" config "branch.$branch.merge" || true)" == "$upstream_ref" ]]; then
+      # This pull request's branch from an earlier checkout, behind the pull
+      # request. Fast-forward it, as git pull would.
+      git -C "$RDW_ROOT" update-ref -m "worktree-new: fast-forward to pull request $pr" "refs/heads/$branch" "$commit" "$tip"
+    elif git -C "$RDW_ROOT" merge-base --is-ancestor "$commit" "$tip"; then
+      notes="Branch $branch has commits that pull request #$pr doesn't."
+    else
+      rdw::die "Branch $branch already exists and doesn't have pull request #$pr's latest commit. Update or delete it, or name another branch: ddev worktree-new --pr=$pr <branch>"
+    fi
+  fi
+elif [[ "$exists" == true ]]; then
+  [[ -z "$start_point" ]] ||
+    rdw::die "Branch $branch already exists, so it can't start from $start_point. Leave out the start point to check it out, or choose a new branch name."
+  summary="Checked out branch $branch in:"
+elif git -C "$RDW_ROOT" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+  [[ -z "$start_point" ]] ||
+    rdw::die "origin has branch $branch, so it can't start from $start_point. Leave out the start point to check out origin's branch, or choose a new branch name."
+  commit=$(git -C "$RDW_ROOT" rev-parse --verify "refs/remotes/origin/$branch^{commit}")
+  upstream_ref=refs/heads/$branch
+  summary="Created branch $branch from origin/$branch, which it tracks, in:"
+else
+  if [[ -z "$start_point" ]]; then
+    start_point=$(rdw::setting "$RDW_ROOT" WORKTREE_BASE_REF "")
+    start_point=${start_point:-$(rdw::default_ref)}
+    # After a fetch, origin's copy of the branch is the newest.
+    if [[ "$fetch" == true ]] && git -C "$RDW_ROOT" show-ref --verify --quiet "refs/remotes/origin/$start_point"; then
+      start_point=origin/$start_point
+    fi
+  fi
+  commit=$(git -C "$RDW_ROOT" rev-parse --verify --quiet --end-of-options "${start_point}^{commit}") ||
+    rdw::die "Can't find start point $start_point."
+  summary="Created branch $branch from $start_point in:"
+fi
+
+if [[ "$exists" == true ]]; then
+  git -C "$RDW_ROOT" worktree add "$target" "$branch"
+else
+  git -C "$RDW_ROOT" worktree add -b "$branch" "$target" "$commit"
+  if [[ -n "$upstream_ref" ]]; then
+    git -C "$RDW_ROOT" config "branch.$branch.remote" origin
+    git -C "$RDW_ROOT" config "branch.$branch.merge" "$upstream_ref"
+  fi
+fi
+if [[ -n "$base_target" ]]; then
+  git -C "$RDW_ROOT" worktree add --detach "$base_target" "$base_commit"
+fi
+
+# start_in DIR DB: run this checkout's copy of startup in DIR, so a branch that
+# predates the add-on still works.
+start_in() {
+  local dir=$1 db=$2
+  set --
+  if [[ -n "$db" ]]; then
+    set -- "--db=$db"
+  fi
+  if [[ "$build" == false ]]; then
+    set -- "$@" --no-build
+  fi
+  if ! (cd "$dir" && "$here/worktree-provision" "$@"); then
+    printf '\nCreated %s, but startup failed. Fix the error, then retry:\n' "$dir" >&2
+    printf '  cd %q && ddev worktree-provision\n' "$dir" >&2
+    return 1
+  fi
+}
+
+failed=false
+base_db=$db
+if start_in "$target" "$db"; then
+  # Give the base worktree the copy the pull request's worktree just took, so
+  # the two start from the same data.
+  if [[ "${db:-$(rdw::setting "$target" WORKTREE_DB primary)}" == primary ]]; then
+    base_db=latest
+  fi
+else
+  failed=true
+fi
+if [[ -n "$base_target" ]] && ! start_in "$base_target" "$base_db"; then
+  failed=true
+fi
+[[ "$failed" == false ]] || exit 1
+
+printf '\n%s\n  %s\n' "$summary" "$target"
+if [[ -n "$base_target" ]]; then
+  printf 'Checked out its base, origin/%s, in:\n  %s\n' "$RDW_PR_BASE" "$base_target"
+fi
+if [[ "$exists" == true && -z "$pr" ]] &&
+  upstream=$(git -C "$RDW_ROOT" rev-parse --abbrev-ref "$branch@{upstream}" 2>/dev/null); then
+  behind=$(git -C "$RDW_ROOT" rev-list --count "refs/heads/$branch..$branch@{upstream}")
+  if [[ "$behind" == 1 ]]; then
+    notes="Branch $branch is 1 commit behind $upstream. To update it, run git pull in the worktree."
+  elif [[ "$behind" != 0 ]]; then
+    notes="Branch $branch is $behind commits behind $upstream. To update it, run git pull in the worktree."
+  fi
+fi
+if [[ -n "$notes" ]]; then
+  rdw::warn "$notes"
+fi

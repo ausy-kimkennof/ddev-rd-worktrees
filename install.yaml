@@ -1,6 +1,58 @@
 name: rd-worktrees
 
-project_files:
-  - docker-compose.rd-worktrees.yaml
+# v1.25.4 added `ddev start --seed-snapshot`, which copies the main checkout's
+# database into a new worktree, and made nested projects defer to the registered
+# project around them, which `worktree-provision` handles.
+ddev_version_constraint: '>= v1.25.4'
 
-ddev_version_constraint: '>= v1.24.10'
+project_files:
+  - commands/host/worktree-provision
+  - commands/host/worktree-new
+  - commands/host/worktree-archive
+  - commands/host/worktree-refresh
+  - commands/host/worktree-info
+  - commands/host/worktree-list
+  - commands/host/worktree-prune
+  - rd-worktrees/lib.sh
+  - rd-worktrees/guard.sh
+  - config.rd-worktrees.yaml
+
+post_install_actions:
+  - |
+    #ddev-description: Check for project copies of the worktree commands
+    # This add-on uses unprefixed command names, so a project that already
+    # carries its own worktree commands now has two files of one name. Name
+    # each one; the project owner deletes it.
+    found=""
+    for f in \
+      commands/host/worktree-new \
+      commands/host/worktree-provision \
+      commands/host/worktree-archive \
+      commands/host/worktree-refresh \
+      commands/host/worktree-info \
+      commands/host/worktree-list \
+      commands/host/worktree-prune \
+      scripts/worktree-lib.sh \
+      scripts/guard-worktree.sh \
+      scripts/write-env-local.sh \
+      docker-compose.gitshared.yaml \
+      commands/host/fire-worktree-start \
+      commands/host/worktree-start \
+      commands/host/worktree-create \
+      commands/host/worktree-remove
+    do
+      if [ -e "${DDEV_APPROOT}/.ddev/$f" ] && ! grep -q '#ddev-generated' "${DDEV_APPROOT}/.ddev/$f" 2>/dev/null; then
+        found="$found  .ddev/$f\n"
+      fi
+    done
+    if [ -n "$found" ]; then
+      printf 'This project already holds worktree files of its own:\n'
+      printf "$found"
+      printf 'Delete them, then commit .ddev. See docs/migrating.md.\n'
+    fi
+  - |
+    #ddev-description: Remind the project to ignore the generated worktree files
+    printf 'Add these three lines to the project .gitignore:\n'
+    printf '  /.ddev/config.rd-worktree.local.yaml\n'
+    printf '  /.ddev/docker-compose.rd-worktree-git.yaml\n'
+    printf '  /.ddev/rd-worktree-git\n'

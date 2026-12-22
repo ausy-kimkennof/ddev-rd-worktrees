@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Delete this worktree's DDEV project, its volumes and its seed snapshot, and keep the checkout
+## Usage: worktree-archive [--keep-checkout] [--yes] [path]
+## Example: ddev worktree-archive\nddev worktree-archive --keep-checkout --yes
+## Flags: [{"Name":"keep-checkout","Usage":"Accepted and ignored: this command never touches the checkout"},{"Name":"yes","Shorthand":"y","Usage":"Accepted and ignored: this command never prompts"}]
+
+# Run this from inside the worktree, before the checkout goes away.
+#
+# Two callers:
+#   1. An agent tool's archive hook, such as Orca's.
+#   2. A person removing a plain Git worktree by hand.
+#
+# This command never touches Git. It removes only the DDEV environment, so the
+# caller stays in charge of the checkout and the branch. Removal has two parts,
+# and this is the first: a checkout deleted on its own leaves orphan docker
+# volumes, and the next worktree of that name reattaches a stale database.
+#
+# It never prompts. An agent tool calls it from a hook with no terminal, so a
+# prompt would hang the tool. --keep-checkout and --yes are accepted so that one
+# teardown line works for this add-on and for the upstream one.
+
+set -euo pipefail
+
+# shellcheck source=rd-worktrees/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../rd-worktrees/lib.sh"
+
+usage='Usage: ddev worktree-archive [--keep-checkout] [--yes] [path]'
+path=
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -h | --help)
+      echo "$usage"
+      echo "Deletes the DDEV project, database, service volumes and seed snapshot of the"
+      echo 'worktree at path (default: the one you are in).'
+      echo 'The checkout and the branch are never touched. It never prompts.'
+      exit 0
+      ;;
+    --keep-checkout | -y | --yes) ;;
+    -*) rdw::die "$usage" ;;
+    *)
+      [[ -z "$path" ]] || rdw::die "$usage"
+      path=$1
+      ;;
+  esac
+  shift
+done
+
+caller_common=
+if git rev-parse --git-common-dir >/dev/null 2>&1; then
+  caller_common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+fi
+[[ -d "${path:-.}" ]] || rdw::die "${path:-.} is not a directory."
+rdw::context "${path:-.}"
+if [[ -n "$caller_common" && "$caller_common" != "$RDW_COMMON_DIR" ]]; then
+  rdw::die "$RDW_ROOT belongs to a different repository."
+fi
+
+# Refuse the main checkout. An archive hook must never take the shared
+# environment down with one worktree.
+if [[ "$RDW_IS_PRIMARY" == true ]]; then
+  rdw::die "$RDW_ROOT is the main checkout, not a worktree. Refusing to delete the primary DDEV project."
+fi
+
+# Read the recorded name; never derive a fresh one. A second derivation drifts,
+# and the command then deletes nothing while the real volumes stay behind.
+name=$(rdw::generated_name "$RDW_ROOT")
+primary=$(rdw::primary_name)
+if [[ -z "$name" ]]; then
+  echo 'This worktree has no DDEV environment from worktree-provision. Nothing to delete.'
+  exit 0
+fi
+if [[ "$name" == "$primary" ]]; then
+  rdw::die "Refusing to delete the primary DDEV project $primary."
+fi
+
+printf 'Worktree:     %s\n' "$RDW_ROOT"
+printf 'DDEV project: %s\n' "$name"
+
+if rdw::has_environment "$name"; then
+  rdw::delete_project "$name"
+else
+  printf 'No registered DDEV project named %s. Removing any leftover volumes.\n' "$name"
+  rdw::delete_volumes "$name"
+fi
+
+# The seed snapshot lives in the MAIN checkout, so it outlives this worktree.
+# Each one is a full copy of the database.
+rdw::drop_seed_artefact
+
+rm -f "$(rdw::db_record_file)"
+rdw::registry_remove "$name"
+rdw::remove_git_mount
+rm -f "$RDW_ROOT/.ddev/$RDW_CONFIG_NAME"
+
+printf '\nThe DDEV environment for %s is gone.\n' "$name"
+printf 'The checkout and the branch are untouched.\n'
+printf 'Remove the checkout yourself with: git worktree remove %s\n' "$RDW_ROOT"

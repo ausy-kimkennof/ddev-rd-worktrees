@@ -1,0 +1,38 @@
+DDEV RD Worktrees
+Copyright 2026 Randstad Digital
+
+This product includes software developed by Four Kitchens
+(https://www.fourkitchens.com/).
+
+The shared library `rd-worktrees/lib.sh` and the host commands under
+`commands/host/` are a port of `fourkitchens/ddev-fire-worktrees`
+(https://github.com/fourkitchens/ddev-fire-worktrees), licensed under the
+Apache License, Version 2.0.
+
+Changes from the original:
+
+  - The `fw::` function prefix and the `FW_` constant prefix became `rdw::`
+    and `RDW_`.
+  - The commands dropped the `fire-` prefix: `fire-worktree-start` became
+    `worktree-provision`, `fire-worktree-create` became `worktree-new`, and
+    `fire-worktree-remove` became `worktree-archive`. The other four kept
+    their verbs.
+  - The generated file names changed, so that this add-on and the original
+    never write the same path.
+  - The project name derivation prefers a ticket key over a path checksum.
+  - `WORKTREE_MOUNT_GIT` takes `ro`, `rw` or `false` instead of a boolean.
+  - Four settings were added: `WORKTREE_BASE_HOST`, `WORKTREE_COPY_TREES`,
+    `WORKTREE_POST_COPY_COMMAND` and `WORKTREE_EXTRA_VOLUMES`.
+  - A pre-start guard was added, which the original does not have.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

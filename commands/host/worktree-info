@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Show this worktree's DDEV project, URLs, database source and age, and a one-time login link, and its Drupal Domain module domains
+## Usage: worktree-info [--json] [--domain=<machine name|hostname>]
+## Example: ddev worktree-info\nddev worktree-info --json\nddev worktree-info --domain=news
+## Flags: [{"Name":"json","Usage":"Print JSON, for scripts and agents"},{"Name":"domain","Type":"string","Usage":"Make the login link for this Drupal Domain module domain, by machine name or hostname, rather than the default domain"}]
+
+set -euo pipefail
+
+# shellcheck source=rd-worktrees/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../rd-worktrees/lib.sh"
+
+usage='Usage: ddev worktree-info [--json] [--domain=<machine name|hostname>]'
+json=false
+domain=
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    # DDEV's global -j/--json-output reaches the command too.
+    --json | -j | --json-output) json=true ;;
+    --domain=?*) domain=${1#--domain=} ;;
+    --domain)
+      [[ $# -ge 2 && -n "$2" ]] || rdw::die "$usage"
+      domain=$2
+      shift
+      ;;
+    -h | --help)
+      echo "$usage"
+      echo 'Shows the DDEV project, status and URLs of the worktree you are in, and where and'
+      echo 'when its database was copied. For a running Drupal site, it also creates a one-time'
+      echo 'login link.'
+      echo
+      echo 'With the Drupal Domain module, it lists the active domains as Drupal resolves them'
+      echo 'in the worktree. Drupal sessions are per hostname, and using a one-time link'
+      echo 'invalidates the others, so --domain makes a fresh link for one domain at a time.'
+      exit 0
+      ;;
+    *) rdw::die "$usage" ;;
+  esac
+  shift
+done
+
+# Use the caller's directory rather than DDEV_APPROOT, which points at the
+# primary project when this worktree is nested inside it.
+rdw::context "$PWD"
+if [[ "$RDW_IS_PRIMARY" == true ]]; then
+  rdw::die "$RDW_ROOT is the main checkout. Run worktree-info in a linked worktree, or use ddev describe."
+fi
+cd "$RDW_ROOT"
+if ! rdw::is_generated ".ddev/$RDW_CONFIG_NAME"; then
+  rdw::die 'This worktree has no DDEV project of its own yet. Run: ddev worktree-provision'
+fi
+name=$(rdw::yaml_scalar ".ddev/$RDW_CONFIG_NAME" name)
+status=$(rdw::status "$name" "$(rdw::running_containers)")
+urls=$(rdw::urls "$RDW_ROOT" "$name")
+url="https://$name.$(rdw::tld "$RDW_ROOT")"
+# Without a database volume there's no database, whatever startup's record says,
+# as after ddev delete.
+db_source=none db_file='' created='' created_utc=''
+if [[ "$status" != 'not started' ]]; then
+  IFS=$'\t' read -r db_source db_file <<<"$(rdw::db_source)"
+  created=$(rdw::db_created '+%Y-%m-%d %H:%M')
+  created_utc=$(rdw::db_created -u +%Y-%m-%dT%H:%M:%SZ)
+fi
+
+drupal_running=false
+if rdw::is_drupal "$RDW_ROOT" && [[ "$status" == running ]]; then
+  drupal_running=true
+fi
+
+# The Domain module's domains, from Drupal rather than additional_hostnames, since
+# settings overrides and aliases decide which hostname each one answers on.
+domains=
+if [[ "$drupal_running" == true ]] && rdw::has_domain_module "$RDW_ROOT"; then
+  if ! domains=$(rdw::domains "$url"); then
+    message="Couldn't list the Drupal Domain module's domains${domains:+: $domains}"
+    [[ -z "$domain" ]] || rdw::die "$message."
+    rdw::warn "$message. Try: ddev drush domain:list"
+    domains=
+  fi
+fi
+
+# The domain the login link is for: the one --domain names, else the default.
+login_id='' login_url=$url
+if [[ -n "$domain" ]]; then
+  if ! rdw::is_drupal "$RDW_ROOT"; then
+    rdw::die '--domain works only for a Drupal site with the Domain module.'
+  elif [[ "$drupal_running" == false ]]; then
+    rdw::die '--domain needs the project running. Start it with ddev start, then rerun this command.'
+  elif [[ -z "$domains" ]]; then
+    rdw::die "--domain needs the Drupal Domain module, and this site has no active domains."
+  fi
+  if ! match=$(rdw::find_domain "$domains" "$domain"); then
+    rdw::die "$(printf 'No active domain has the machine name or hostname %s. Use one of:\n%s' "$domain" \
+      "$(printf '%s\n' "$domains" | awk -F '\t' '
+        { id[NR] = $1; u[NR] = $3; if (length($1) > w) w = length($1) }
+        END { for (i = 1; i <= NR; i++) printf "  %-" w "s  %s\n", id[i], u[i] }')")"
+  fi
+else
+  match=$(printf '%s\n' "$domains" | awk -F '\t' '$2 == 1 { print; exit }')
+fi
+if [[ -n "$match" ]]; then
+  IFS=$'\t' read -r login_id _ login_url _ <<<"$match"
+fi
+
+login=
+if [[ "$drupal_running" == true ]]; then
+  if ! login=$(rdw::login_link "$login_url"); then
+    rdw::login_failed "$login_url" "$login"
+    login=
+  fi
+fi
+
+# login_command ID DEFAULT: the command that prints a login link for a domain.
+login_command() {
+  if [[ "$2" == 1 || "$2" == true ]]; then
+    printf 'ddev worktree-info'
+  else
+    printf 'ddev worktree-info --domain=%s' "$1"
+  fi
+}
+
+if [[ "$json" == true ]]; then
+  printf '{\n  "name": %s,\n  "status": %s,\n  "urls": [' "$(rdw::json "$name")" "$(rdw::json "$status")"
+  sep=
+  while IFS= read -r u; do
+    printf '%s%s' "$sep" "$(rdw::json "$u")"
+    sep=', '
+  done <<<"$urls"
+  printf '],\n  "database": {"source": %s, "file": %s, "created": %s},\n' "$(rdw::json "$db_source")" "$(rdw::json "$db_file")" \
+    "$(rdw::json "$created_utc")"
+  printf '  "login_url": %s' "$(rdw::json "$login")"
+  if [[ -n "$domains" ]]; then
+    printf ',\n  "domains": ['
+    sep=
+    while IFS=$'\t' read -r id is_default d_url d_label; do
+      [[ "$is_default" == 1 ]] && is_default=true || is_default=false
+      printf '%s\n    {"id": %s, "label": %s, "url": %s, "default": %s, "login_command": %s}' "$sep" "$(rdw::json "$id")" \
+        "$(rdw::json "$d_label")" "$(rdw::json "$d_url")" "$is_default" "$(rdw::json "$(login_command "$id" "$is_default")")"
+      sep=,
+    done <<<"$domains"
+    printf '\n  ]'
+  fi
+  printf '\n}\n'
+  exit 0
+fi
+
+case $db_source in
+  # ddev start would create an empty database, which startup would then keep.
+  none) db_text='none yet; run ddev worktree-provision to copy one in' ;;
+  fresh) db_text='empty (--db=fresh)' ;;
+  primary | latest) db_text="$db_file (--db=$db_source)" ;;
+  unknown) db_text='unknown; it was created before startup recorded its source' ;;
+  *) db_text=$db_file ;;
+esac
+printf 'Project:   %s (%s)\n' "$name" "$status"
+label=URLs:
+while IFS= read -r u; do
+  printf '%-10s %s\n' "$label" "$u"
+  label=
+done <<<"$urls"
+printf 'Database:  %s\n' "$db_text"
+if [[ -n "$created" ]]; then
+  printf '           created %s\n' "$created"
+fi
+if [[ -n "$login" ]]; then
+  printf 'Login:     %s\n' "$login"
+elif rdw::is_drupal "$RDW_ROOT" && [[ "$status" == stopped ]]; then
+  printf 'Login:     start the project with ddev start, then rerun this command\n'
+fi
+if [[ -n "$domains" ]]; then
+  # Pad by characters, which printf's widths don't do for non-ASCII labels.
+  label_width=0 url_width=0
+  while IFS=$'\t' read -r id is_default d_url d_label; do
+    [[ ${#d_label} -le $label_width ]] || label_width=${#d_label}
+    [[ ${#d_url} -le $url_width ]] || url_width=${#d_url}
+  done <<<"$domains"
+  label=Domains:
+  while IFS=$'\t' read -r id is_default d_url d_label; do
+    if [[ "$id" == "$login_id" && -n "$login" ]]; then
+      note='(Login above)'
+      [[ "$is_default" != 1 ]] || note='(default)'
+    else
+      note=$(login_command "$id" "$is_default")
+      [[ "$is_default" != 1 ]] || note="(default) $note"
+    fi
+    printf '%-10s %s%*s  %s%*s  %s\n' "$label" "$d_label" $((label_width - ${#d_label})) '' "$d_url" \
+      $((url_width - ${#d_url})) '' "$note"
+    label=
+  done <<<"$domains"
+fi

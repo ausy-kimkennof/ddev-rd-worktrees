@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: List this repository's Git worktrees with their DDEV project, status, URL and uncommitted changes
+## Usage: worktree-list
+## Example: ddev worktree-list
+
+set -euo pipefail
+
+# shellcheck source=rd-worktrees/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../rd-worktrees/lib.sh"
+
+case ${1:-} in
+  '') ;;
+  -h | --help)
+    echo 'Usage: ddev worktree-list'
+    echo "Lists this repository's worktrees with their DDEV project, status, URL and uncommitted changes."
+    exit 0
+    ;;
+  *) rdw::die 'Usage: ddev worktree-list' ;;
+esac
+
+rdw::context "$PWD"
+running=$(rdw::running_containers)
+
+# fw_row PATH BRANCH: print one tab-separated row.
+fw_row() {
+  local path=$1 branch=$2 name='' status=- changes=- url=-
+  if [[ ! -d "$path" ]]; then
+    status='checkout missing'
+  elif [[ -f "$path/.ddev/config.yaml" ]]; then
+    if [[ "$path" == "$RDW_PRIMARY_ROOT" ]]; then
+      name=$(rdw::project_name_of "$path")
+      branch="$branch (main checkout)"
+    else
+      name=$(rdw::generated_name "$path")
+    fi
+    changes=$(git -C "$path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+  fi
+  if [[ -n "$name" ]]; then
+    url="https://$name.$(rdw::tld "$path")"
+    status=$(rdw::status "$name" "$running")
+  elif [[ "$status" == - ]]; then
+    status='no environment'
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$branch" "${name:--}" "$status" "$changes" "$url" "$path"
+}
+
+{
+  printf 'BRANCH\tDDEV PROJECT\tSTATUS\tCHANGES\tURL\tPATH\n'
+  path=
+  branch=
+  while IFS= read -r line; do
+    case $line in
+      'worktree '*) path=${line#worktree } ;;
+      'branch '*) branch=${line#branch refs/heads/} ;;
+      detached) branch='(detached)' ;;
+      bare) path= ;;
+      '')
+        if [[ -n "$path" ]]; then
+          fw_row "$path" "${branch:--}"
+        fi
+        path=
+        branch=
+        ;;
+    esac
+  done < <(git -C "$RDW_ROOT" worktree list --porcelain && echo)
+} | awk -F '\t' '
+  {
+    if (NF > cols) cols = NF
+    for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (length($i) > width[i]) width[i] = length($i) }
+  }
+  END {
+    for (r = 1; r <= NR; r++) {
+      line = ""
+      for (i = 1; i <= cols; i++) line = line sprintf(i < cols ? "%-" width[i] "s  " : "%s", cell[r, i])
+      print line
+    }
+  }'

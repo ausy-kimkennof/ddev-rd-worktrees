@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+#ddev-generated
+
+## Description: Give this Git worktree its own DDEV project, hostnames and database, then start and build it
+## Usage: worktree-provision [--db=primary|latest|fresh|<snapshot or dump>] [--no-build] [--force]
+## Example: ddev worktree-provision\nddev worktree-provision --db=fresh
+## Flags: [{"Name":"db","Type":"string","Usage":"Database for a new worktree: primary (snapshot the main checkout), latest (the last copy a worktree took), fresh (empty), or a snapshot or SQL dump file. Default: WORKTREE_DB, else primary"},{"Name":"no-build","Usage":"Don't run WORKTREE_BUILD_COMMAND after copying a database"},{"Name":"force","Usage":"Provision again even when this worktree already runs. Never replaces a database or a dependency tree"}]
+
+set -euo pipefail
+
+# shellcheck source=rd-worktrees/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../rd-worktrees/lib.sh"
+
+usage='Usage: ddev worktree-provision [--db=primary|latest|fresh|<snapshot or dump>] [--no-build] [--force]'
+db=
+build=true
+force=false
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -h | --help)
+      echo "$usage"
+      echo 'Gives the linked worktree you are in its own DDEV project, hostnames and database.'
+      echo 'Safe to rerun: a provisioned worktree that is already running reports so and'
+      echo 'exits 0, and --force provisions it again without replacing its data.'
+      echo 'Each run appends its output to .ddev/worktree-provision.log in the worktree.'
+      exit 0
+      ;;
+    --db=*) db=${1#--db=} ;;
+    --db)
+      [[ $# -ge 2 ]] || rdw::die "$usage"
+      db=$2
+      shift
+      ;;
+    --no-build) build=false ;;
+    --force) force=true ;;
+    *) rdw::die "$usage" ;;
+  esac
+  shift
+done
+
+# Host commands run in the caller's directory. Use it rather than DDEV_APPROOT,
+# which points at the primary project when this worktree is nested inside it.
+db=$(rdw::db_arg "$db")
+
+# An agent tool re-runs its setup hook, and a non-zero exit there fails the
+# tool's check. A worktree that is already provisioned AND already running has
+# nothing to do, so say so and exit 0.
+#
+# A provisioned worktree that is STOPPED still needs starting, so this only
+# short-circuits the running case. --force skips the check entirely.
+if [[ "$force" == false ]]; then
+  rdw::context "$PWD"
+  if [[ "$RDW_IS_PRIMARY" == false ]]; then
+    existing=$(rdw::generated_name "$RDW_ROOT")
+    if [[ -n "$existing" && "$(rdw::status "$existing" "$(rdw::running_containers)")" == running ]]; then
+      echo "Already provisioned and running as DDEV project $existing. Nothing to do."
+      rdw::urls "$RDW_ROOT" "$existing" | sed 's/^/  /'
+      echo 'Provision it again with: ddev worktree-provision --force'
+      exit 0
+    fi
+  fi
+fi
+
+rdw::start_worktree "$PWD" "$db" "$build"

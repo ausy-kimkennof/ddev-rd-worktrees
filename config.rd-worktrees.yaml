@@ -1,0 +1,18 @@
+#ddev-generated
+# Runs the worktree guard before every start, and makes its refusal fatal.
+#
+# fail_on_hook_fail is load-bearing. Without it DDEV prints a failing hook's
+# output, calls it "a task failure", and carries on starting the project. An
+# unprovisioned worktree would then claim the primary project's
+# additional_hostnames anyway, which is the exact collision the guard exists to
+# prevent. Verified on DDEV v1.25.6.
+#
+# This file sets NO override_config key, on purpose. With override_config, DDEV
+# would REPLACE the project's own hooks instead of adding to them, and a project
+# that creates databases or fixes permissions in its own hooks would silently
+# lose them. Verified on DDEV v1.25.6: without override_config, a project's own
+# pre-start and post-start hooks still run alongside this one.
+fail_on_hook_fail: true
+hooks:
+    pre-start:
+        - exec-host: bash .ddev/rd-worktrees/guard.sh
