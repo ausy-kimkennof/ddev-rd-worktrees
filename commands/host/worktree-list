@@ -38,7 +38,7 @@ fw_row() {
     changes=$(git -C "$path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
   fi
   if [[ -n "$name" ]]; then
-    url="https://$name.$(rdw::tld "$path")"
+    url="https://$(rdw::lower "$name").$(rdw::tld "$path")"
     status=$(rdw::status "$name" "$running")
   elif [[ "$status" == - ]]; then
     status='no environment'
